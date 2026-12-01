@@ -19,6 +19,15 @@ A 3D cymatics generator that runs in the browser. It builds the nodal surface of
 - Export to GLB (metres, Y up), binary STL (millimetres, Z up) and MagicaVoxel VOX
 - Settings saved and loaded as a small JSON file, also by drag and drop
 
+## Demo mode
+
+Add `?auto` to the address (or `#auto`) and the tool runs itself: a cursor opens groups, clicks templates, drags sliders, changes colours and turns the piece, with a caption for each step. It is meant for exhibitions and unattended screens.
+
+- It is rule based, with no AI model: scenes are picked by weight, and after each change it measures the mesh and corrects results that came out empty or solid.
+- A visitor who clicks, scrolls or types takes over. The demo resumes after 25 seconds without input.
+- `?auto&speed=2` runs it twice as fast (0.25 to 8).
+- It never triggers a download.
+
 ## Running it
 
 Everything is in `index.html`. There is no build step. Open the file in a browser or serve the folder with any static host.

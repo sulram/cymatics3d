@@ -44,6 +44,18 @@ input[type=color]{width:100%;height:26px;padding:0;border:1px solid var(--line);
 #tip.on{visibility:visible}
 #drop{position:fixed;inset:10px;z-index:20;display:none;align-items:center;justify-content:center;border:2px dashed var(--ink);border-radius:6px;background:rgba(232,180,0,.88);font:500 15px var(--display);letter-spacing:.04em;text-transform:uppercase;pointer-events:none}
 #drop.on{display:flex}
+body.auto:not(.auto-paused){cursor:none}
+body.auto:not(.auto-paused) *{cursor:none!important}
+#autoCursor{position:fixed;left:0;top:0;z-index:50;pointer-events:none;will-change:transform;transition:opacity .3s}
+#autoCursor svg{display:block;filter:drop-shadow(0 2px 4px rgba(0,0,0,.4));transform-origin:4px 3px;transition:transform .12s}
+#autoCursor.down svg{transform:scale(.8)}
+body.auto-paused #autoCursor{opacity:0}
+.autoRipple{position:fixed;z-index:49;width:14px;height:14px;margin:-7px 0 0 -7px;border-radius:50%;border:2px solid var(--accent);pointer-events:none;animation:autoRip .55s ease-out forwards}
+@keyframes autoRip{to{transform:scale(4.5);opacity:0}}
+.auto-hit{outline:2px solid var(--accent);outline-offset:2px}
+#autoCap{position:absolute;left:16px;top:46px;max-width:min(460px,calc(100% - 32px));font:14px/1.45 var(--body);color:var(--hud-strong,var(--ink));pointer-events:none}
+#autoCap b{display:block;font:500 12px var(--display);letter-spacing:.08em;text-transform:uppercase;margin-bottom:2px}
+body.auto-paused #autoCap{opacity:.35}
 #tip b{font:500 11px var(--display);letter-spacing:.06em;text-transform:uppercase;display:block;margin-bottom:3px;color:var(--accent)}
 .row label{font-size:13px}
 .row output{font:12px var(--display);text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
@@ -627,7 +639,14 @@ onmessage = (e) => {
     const t0 = performance.now();
     const m = d.p.vox ? buildVoxelMesh(d.p) : buildMesh(d.p);
     if (d.full) { last = { pos: m.pos.slice(), nor: m.nor.slice(), idx: m.idx.slice() }; lastKey = JSON.stringify(d.p); }
-    postMessage({ kind: 'mesh', id: d.id, full: d.full, ms: performance.now() - t0, pos: m.pos, nor: m.nor, idx: m.idx, voxels: m.voxels }, [m.pos.buffer, m.nor.buffer, m.idx.buffer]);
+    let fill = 0;
+    if (d.full) {   // share of the volume that is solid, from the signed volume of the mesh
+      const P = m.pos, I = m.idx; let vol = 0;
+      for (let o = 0; o < I.length; o += 3) { const a = I[o] * 3, b = I[o + 1] * 3, c = I[o + 2] * 3;
+        vol += P[a] * (P[b + 1] * P[c + 2] - P[b + 2] * P[c + 1]) - P[a + 1] * (P[b] * P[c + 2] - P[b + 2] * P[c]) + P[a + 2] * (P[b] * P[c + 1] - P[b + 1] * P[c]); }
+      const cl = (v) => v > 0 ? Math.min(v, 1) : 1; fill = vol / 6 / (cl(d.p.w) * cl(d.p.d) * cl(d.p.h));
+    }
+    postMessage({ kind: 'mesh', id: d.id, full: d.full, fill, ms: performance.now() - t0, pos: m.pos, nor: m.nor, idx: m.idx, voxels: m.voxels }, [m.pos.buffer, m.nor.buffer, m.idx.buffer]);
   } else if (d.kind === 'export') {
     let bytes;
     if (d.fmt === 'vox') bytes = writeVOX(d.p, d.settings);
@@ -644,6 +663,8 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 
 const $ = (id) => document.getElementById(id);
+const QS = new URLSearchParams(location.search), AUTO = QS.has('auto') || location.hash === '#auto';
+let lastStats = null, dirtyAt = 0, fullAt = 0;
 const ids = ['voxN','w','d','h','vBase','vBelly','vBellyH','vTop','vWall','l','m','n','ox','oy','oz','sc','sx','sy','sz','mix','l2','m2','n2','thickness','fallAmt','res','size'];
 const fmt = (v) => String(+(+v).toFixed(2));
 
@@ -728,6 +749,7 @@ function requestMesh(full) {
   send({ kind: 'mesh', id: ++jobId, full, p });
 }
 function update(live) {
+  dirtyAt = performance.now();
   syncLabels();
   clearTimeout(fullTimer);
   if (live) { requestMesh(false); fullTimer = setTimeout(() => requestMesh(true), 350); }
@@ -741,6 +763,7 @@ worker.onmessage = (e) => {
     geo.setAttribute('normal', new THREE.BufferAttribute(d.nor, 3));
     geo.setIndex(new THREE.BufferAttribute(d.idx, 1));
     if (d.full) {
+      lastStats = { tris: d.idx.length / 3, fill: d.fill }; fullAt = performance.now();
       $('hV').textContent = (d.pos.length / 3).toLocaleString('en-US');
       $('hT').textContent = (d.idx.length / 3).toLocaleString('en-US');
       $('hMs').textContent = Math.round(d.ms);
@@ -790,8 +813,8 @@ for (const k of ['fg','bg']) $(k).addEventListener('input', syncLabels);
 // remember which groups are open
 let openState = {}; try { openState = JSON.parse(localStorage.getItem('cymatics-groups') || '{}'); } catch (_) {}
 document.querySelectorAll('.grp').forEach((g) => {
-  if (g.dataset.g in openState) g.open = !!openState[g.dataset.g];
-  g.addEventListener('toggle', () => { openState[g.dataset.g] = g.open; hideTip(); try { localStorage.setItem('cymatics-groups', JSON.stringify(openState)); } catch (_) {} });
+  if (!AUTO && g.dataset.g in openState) g.open = !!openState[g.dataset.g];
+  g.addEventListener('toggle', () => { openState[g.dataset.g] = g.open; hideTip(); if (AUTO) return; try { localStorage.setItem('cymatics-groups', JSON.stringify(openState)); } catch (_) {} });
 });
 
 const presets = [
@@ -1006,6 +1029,238 @@ async function exportAs(fmtName) {
 $('xGlb').addEventListener('click', () => exportAs('glb'));
 $('xStl').addEventListener('click', () => exportAs('stl'));
 $('xVox').addEventListener('click', () => exportAs('vox'));
+
+// ---------- auto demo (?auto or #auto) ----------
+// A rule-based director drives a fake cursor through the real controls. No model involved:
+// it picks scenes by weight, measures the mesh that comes back, and corrects empty or solid results.
+function startAuto() {
+  const SPEED = Math.min(8, Math.max(0.25, parseFloat(QS.get('speed')) || 1));
+  const rnd = (a, b) => a + Math.random() * (b - a), pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
+  const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+  const ease = (t) => t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+  document.body.classList.add('auto');
+  const cur = document.createElement('div'); cur.id = 'autoCursor';
+  cur.innerHTML = '<svg width="28" height="30" viewBox="0 0 28 30"><path d="M4 3 L4 23 L9.5 18 L13 26 L16.5 24.5 L13 16.5 L20.5 16.5 Z" fill="#e8b400" stroke="#1b1f1d" stroke-width="1.6" stroke-linejoin="round"/></svg>';
+  const cap = document.createElement('div'); cap.id = 'autoCap';
+  document.body.append(cur); stage.append(cap);
+  let cx = innerWidth * 0.4, cy = innerHeight * 0.5, pausedUntil = 0;
+  const place = () => { cur.style.transform = `translate(${cx - 4}px,${cy - 3}px)`; };
+  place();
+
+  // a visitor taking over pauses the demo; it resumes after 25 s without input
+  const takeover = (e) => { if (e.isTrusted) { pausedUntil = performance.now() + 25000; document.body.classList.add('auto-paused'); } };
+  for (const t of ['pointerdown', 'wheel', 'keydown', 'touchstart']) addEventListener(t, takeover, { capture: true, passive: true });
+  const raf = () => new Promise((r) => requestAnimationFrame(r));
+  async function gate() {
+    if (performance.now() >= pausedUntil) return;
+    while (performance.now() < pausedUntil) await new Promise((r) => setTimeout(r, 250));
+    document.body.classList.remove('auto-paused'); controls.autoRotate = true;
+  }
+  async function sleep(ms) { const end = performance.now() + ms / SPEED; while (performance.now() < end) { await gate(); await new Promise((r) => setTimeout(r, Math.min(120, Math.max(0, end - performance.now())))); } }
+  async function tween(ms, fn) {
+    const dur = ms / SPEED; let t0 = performance.now();
+    for (;;) {
+      const before = performance.now(); await gate(); t0 += performance.now() - before;   // do not skip ahead after a pause
+      const t = Math.min(1, (performance.now() - t0) / dur); fn(t);
+      if (t >= 1) return; await raf();
+    }
+  }
+  async function moveTo(x, y) {
+    const x0 = cx, y0 = cy, dist = Math.hypot(x - x0, y - y0);
+    if (dist < 2) return;
+    const bend = rnd(-0.14, 0.14) * dist, mx = (x0 + x) / 2 - (y - y0) / dist * bend, my = (y0 + y) / 2 + (x - x0) / dist * bend;
+    await tween(clamp(280 + dist * 1.15, 320, 1150), (t) => { const e = ease(t), a = (1 - e) * (1 - e), b = 2 * (1 - e) * e, c = e * e; cx = a * x0 + b * mx + c * x; cy = a * y0 + b * my + c * y; place(); });
+  }
+  function ripple() { const r = document.createElement('div'); r.className = 'autoRipple'; r.style.left = cx + 'px'; r.style.top = cy + 'px'; document.body.append(r); setTimeout(() => r.remove(), 700); }
+  async function press(el) { cur.classList.add('down'); ripple(); if (el) { el.classList.add('auto-hit'); setTimeout(() => el.classList.remove('auto-hit'), 420); } await sleep(130); }
+  const release = () => cur.classList.remove('down');
+  function say2(title, text) { cap.innerHTML = ''; const b = document.createElement('b'); b.textContent = title; cap.append(b, text || ''); }
+
+  // make sure the control is on screen: open its group (with the cursor), fold the others, scroll to it
+  async function reveal(el) {
+    const g = el.closest('.grp');
+    if (g) {
+      document.querySelectorAll('.grp').forEach((o) => { if (o !== g && o.open) o.open = false; });
+      if (!g.open) { const s = g.querySelector('summary'); s.scrollIntoView({ block: 'nearest' }); const r = s.getBoundingClientRect(); await moveTo(r.left + rnd(20, 90), r.top + r.height * 0.62); await press(s); release(); g.open = true; await sleep(260); }
+    }
+    el.scrollIntoView({ block: 'center', behavior: 'smooth' }); await sleep(320);
+  }
+  async function clickEl(el) { await reveal(el); const r = el.getBoundingClientRect(); await moveTo(r.left + r.width * rnd(0.35, 0.65), r.top + r.height * rnd(0.4, 0.6)); await press(el); release(); el.click(); await sleep(220); }
+  async function toggle(id, on) { if ($(id).checked !== on) await clickEl($(id)); }
+  async function hoverHelp(id) {
+    const btn = document.querySelector(`.help[data-k="${id}"]`); if (!btn) return;
+    await reveal(btn); const r = btn.getBoundingClientRect(); await moveTo(r.left + r.width / 2, r.top + r.height / 2);
+    showTip(btn); await sleep(3600); hideTip();
+  }
+  const thumbX = (el) => { const r = el.getBoundingClientRect(), f = (+el.value - +el.min) / (+el.max - +el.min); return [r.left + 8 + f * (r.width - 16), r.top + r.height / 2]; };
+  async function drag(id, target, ms) {
+    const el = $(id); target = clamp(target, +el.min, +el.max);
+    const v0 = +el.value; if (Math.abs(target - v0) < +el.step) return;
+    await reveal(el); let [x, y] = thumbX(el); await moveTo(x, y); await press(el);
+    const frac = Math.abs(target - v0) / (+el.max - +el.min);
+    await tween(ms || 700 + frac * 3200, (t) => {
+      const before = el.value; el.value = v0 + (target - v0) * ease(t);
+      if (el.value !== before) el.dispatchEvent(new Event('input', { bubbles: true }));
+      [cx, cy] = thumbX(el); cy += Math.sin(t * 9) * 1.2; place();
+    });
+    release(); await sleep(200);
+  }
+  async function choose(id, value) {
+    const el = $(id); if (el.value === value) return;
+    await reveal(el); const r = el.getBoundingClientRect(); await moveTo(r.left + r.width * rnd(0.3, 0.8), r.top + r.height / 2); await press(el); release();
+    await sleep(380); el.value = value; el.dispatchEvent(new Event('change', { bubbles: true })); await sleep(250);
+  }
+  async function colour(id, hex) {
+    const el = $(id); if (el.value === hex) return;
+    await reveal(el); const r = el.getBoundingClientRect(); await moveTo(r.left + r.width * rnd(0.3, 0.7), r.top + r.height / 2); await press(el); release();
+    const a = parseInt(el.value.slice(1), 16), b = parseInt(hex.slice(1), 16);
+    await tween(1100, (t) => {
+      const e = ease(t), ch = (s) => Math.round((a >> s & 255) + ((b >> s & 255) - (a >> s & 255)) * e);
+      el.value = '#' + ((1 << 24) | (ch(16) << 16) | (ch(8) << 8) | ch(0)).toString(16).slice(1);
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  }
+  // drag in the viewport: turns and zooms the camera
+  async function orbit(ms) {
+    const r = stage.getBoundingClientRect(), x0 = r.left + r.width * rnd(0.3, 0.7), y0 = r.top + r.height * rnd(0.35, 0.65);
+    await moveTo(x0, y0); await press(); controls.autoRotate = false;
+    const sph = new THREE.Spherical().setFromVector3(camera.position.clone().sub(controls.target));
+    const th0 = sph.theta, ph0 = sph.phi, r0 = sph.radius, dth = rnd(1.2, 2.6) * (Math.random() < 0.5 ? -1 : 1), ph1 = rnd(0.75, 1.45), r1 = rnd(2.3, 3.5);
+    const span = Math.min(r.width * 0.3, 260);
+    await tween(ms || rnd(2600, 4200), (t) => {
+      const e = ease(t); sph.theta = th0 + dth * e; sph.phi = ph0 + (ph1 - ph0) * e; sph.radius = r0 + (r1 - r0) * e;
+      camera.position.setFromSpherical(sph).add(controls.target);
+      cx = clamp(x0 - Math.sign(dth) * span * e, r.left + 20, r.right - 20); cy = y0 + (ph1 - ph0) * 120 * e; place();
+    });
+    release(); controls.autoRotate = true;
+  }
+  // wait for the full-resolution mesh of the last change, then judge it
+  async function settle() { const t0 = performance.now(); await sleep(450); while (dirtyAt > fullAt && performance.now() - t0 < 9000) await sleep(120); await sleep(500); }
+  const health = () => !lastStats ? 'ok' : lastStats.tris < 200 || lastStats.fill < 0.004 ? 'empty' : lastStats.fill > 0.72 ? 'full' : 'ok';
+  async function correct() {
+    for (let i = 0; i < 2; i++) {
+      await settle(); const hs = health(); if (hs === 'ok') return;
+      const th = +$('thickness').value, shell = $('shape').value === 'shell';
+      if (hs === 'empty' && $('fall').checked && +$('fallAmt').value > 0.5 && !($('fallShape').value === 'vase' && $('vHollow').checked)) { say2('Adjusting', 'The piece faded away, so the outer shape gets less influence.'); await drag('fallAmt', 0.3); }
+      else { say2('Adjusting', hs === 'empty' ? 'Nothing left to see, so the solid gets thicker.' : 'The cube filled up, so the solid gets thinner.'); await drag('thickness', hs === 'empty' ? (shell ? Math.max(th + 0.25, 0.4) : th + 0.5) : (shell ? Math.max(0.2, th - 0.3) : th - 0.6)); }
+    }
+    await settle();
+    if (health() !== 'ok') await scenes.template();
+  }
+  const waveRange = () => ({ chladni: [1, 5], sphere: [2, 5], gyroid: [1, 3], schwarzp: [1, 3], diamond: [0.8, 2.4], neovius: [0.6, 1.6] }[$('type').value] || [1, 3]);
+  const round1 = (v) => Math.round(v * 10) / 10;
+  const palettes = [['#dfe2df', '#eedec4'], ['#14181c', '#e2552b'], ['#0f1a2b', '#9fd3ff'], ['#f4efe6', '#2f6f5e'], ['#1d1b22', '#d9c7ff'], ['#e9e4dc', '#c2452d'], ['#101010', '#f2f2f2'], ['#20302a', '#e8b400'], ['#f2f2ee', '#1b1f1d']];
+  let lastTemplate = '';
+  const scenes = {
+    async template() {
+      const btns = [...$('presets').querySelectorAll('button')].filter((b) => b.textContent !== 'randomize' && b.textContent !== lastTemplate);
+      const b = pick(btns); lastTemplate = b.textContent;
+      say2('Template: ' + b.textContent, 'A saved starting point. Every control resets to this shape.');
+      await clickEl(b); await settle(); await orbit();
+    },
+    async wave() {
+      const [a, b] = waveRange(), sphere = $('type').value === 'sphere';
+      say2('Wave numbers', 'l, m and n set how many nodes of the standing wave fit in the volume.');
+      if (Math.random() < 0.35) await hoverHelp('l');
+      const ks = ['l', 'm', 'n'].sort(() => Math.random() - 0.5).slice(0, 2);
+      for (const k of ks) { await drag(k, sphere && k !== 'l' ? Math.round(rnd(1, 6)) : round1(rnd(a, b))); await settle(); }
+    },
+    async field() {
+      const opts = [...$('type').options].map((o) => o.value).filter((v) => v !== $('type').value), v = pick(opts);
+      say2('Field: ' + $('type').querySelector(`option[value=${v}]`).textContent, 'A different wave fills the volume. Same controls, another family of forms.');
+      await choose('type', v);
+      const [a, b] = waveRange();
+      for (const k of ['l', 'm', 'n']) if (+$(k).value < a || +$(k).value > b) await drag(k, v === 'sphere' && k !== 'l' ? Math.round(rnd(2, 5)) : round1(rnd(a, b)), 900);
+      if (v === 'sphere') await drag('n', Math.min(+$('n').value, +$('m').value), 600);
+      await settle();
+    },
+    async mirror() {
+      say2('Mirror', 'The wave is reflected across the middle of an axis, which gives the piece a symmetry.');
+      const k = pick(['mx', 'my', 'mz']); await toggle(k, !$(k).checked);
+      if (Math.random() < 0.5) { const k2 = pick(['mx', 'my', 'mz'].filter((x) => x !== k)); await sleep(700); await toggle(k2, true); }
+      await settle();
+    },
+    async offset() {
+      say2('Offset', 'The volume slides through the wave and cuts a different piece of it.');
+      if (Math.random() < 0.3) await hoverHelp('ox');
+      const k = pick(['ox', 'oy', 'oz']), v = +$(k).value;
+      await drag(k, clamp(v + rnd(0.4, 0.9) * (v > 0 ? -1 : 1), -1, 1), rnd(5200, 7500)); await settle();
+      if (Math.random() < 0.5) { const k2 = pick(['ox', 'oy', 'oz'].filter((x) => x !== k)); await drag(k2, rnd(-0.6, 0.6), rnd(3800, 5200)); await settle(); }
+    },
+    async scale() {
+      say2('Pattern scale', 'The whole pattern grows or shrinks inside the volume.');
+      await drag('sc', round1(rnd(0.6, 1.9)), rnd(3000, 4500)); await settle();
+      if (Math.random() < 0.4) { await drag(pick(['sx', 'sy', 'sz']), round1(rnd(0.6, 2.2)), 3000); await settle(); }
+    },
+    async thickness() {
+      const shell = $('shape').value === 'shell';
+      say2('Thickness', 'How much material surrounds the nodal surface: thin membranes or heavy walls.');
+      await drag('thickness', shell ? rnd(0.22, 0.85) : rnd(-0.5, 0.6), rnd(2600, 3800)); await settle();
+    },
+    async mix() {
+      say2('Second mode', 'Two waves are blended, which breaks the regular grid into organic forms.');
+      await drag('mix', rnd(0.25, 0.6), 2600); await settle();
+      const [a, b] = waveRange(); await drag(pick(['l2', 'm2', 'n2']), round1(rnd(a, b))); await settle();
+    },
+    async outer() {
+      const v = pick(['sphere', 'cylinder', 'cone', 'rbox'].filter((s) => !$('fall').checked || s !== $('fallShape').value));
+      say2('Outer shape: ' + $('fallShape').querySelector(`option[value=${v}]`).textContent, 'The solid fades out before it reaches an invisible form, so it closes with rounded ends.');
+      await toggle('fall', true); await choose('fallShape', v); await settle();
+      await drag('fallAmt', rnd(0.18, 0.6), 2600); await settle(); await orbit(2600);
+    },
+    async vase() {
+      const b = [...$('presets').querySelectorAll('button')].find((x) => x.textContent === 'vase'); if (!b) return;
+      lastTemplate = 'vase'; say2('Vase', 'A turned profile with its own radii. The pattern becomes the wall.');
+      await clickEl(b); await settle(); await orbit(2600);
+      await drag('vBelly', rnd(0.55, 1), 2400); await settle();
+      await drag('vTop', rnd(0.3, 0.9), 2400); await settle();
+      await drag('vBellyH', rnd(0.25, 0.7), 2400); await settle();
+      if (Math.random() < 0.5) { await drag('vWall', rnd(0.06, 0.18), 2000); await settle(); }
+    },
+    async volume() {
+      say2('Volume', 'Width, depth and height turn the cube into a box. The pattern is cut, not stretched.');
+      const k = pick(['w', 'd', 'h']); await drag(k, rnd(0.45, 0.8), 2600); await settle();
+      if (Math.random() < 0.5) { await drag(pick(['w', 'd', 'h'].filter((x) => x !== k)), rnd(0.5, 1), 2400); await settle(); }
+    },
+    async colours() {
+      const p = pick(palettes.filter((q) => q[0] !== $('bg').value));
+      say2('Colours', 'Object and background colours. The object colour travels with the exported model.');
+      await colour('bg', p[0]); await colour('fg', p[1]); await sleep(600);
+    },
+    async voxel() {
+      say2('Voxelize', 'The same form built from cubes, ready for MagicaVoxel.');
+      await toggle('vox', true); await settle();
+      await drag('voxN', Math.round(rnd(18, 34)), 2800); await settle(); await orbit(3000);
+      await drag('voxN', Math.round(rnd(48, 80)), 2800); await settle(); await sleep(900);
+      await toggle('vox', false); await settle();
+    },
+    async look() { say2('Orbit', 'Drag to turn the piece, scroll to zoom.'); await orbit(rnd(3500, 5500)); }
+  };
+  const weights = { template: 3, wave: 4, field: 2.5, mirror: 2, offset: 3.5, scale: 2, thickness: 2, mix: 1.5, outer: 2.5, vase: 1.2, volume: 1.2, colours: 2, voxel: 1.2, look: 2 };
+  (async () => {
+    await sleep(1200); controls.autoRotate = true;
+    const recent = []; let sinceTemplate = 0;
+    for (;;) {
+      try {
+        let name;
+        if (sinceTemplate >= 7) name = Math.random() < 0.25 ? 'vase' : 'template';
+        else {
+          const names = Object.keys(weights).filter((n) => !recent.includes(n));
+          let r = Math.random() * names.reduce((s, n) => s + weights[n], 0);
+          name = names.find((n) => (r -= weights[n]) <= 0) || names[0];
+        }
+        sinceTemplate = name === 'template' || name === 'vase' ? 0 : sinceTemplate + 1;
+        recent.push(name); if (recent.length > 3) recent.shift();
+        console.debug('[auto]', name);
+        if ($('vox').checked && name !== 'voxel') await toggle('vox', false);
+        await scenes[name]();
+        if (name !== 'colours' && name !== 'look') await correct();
+        await sleep(rnd(700, 1500));
+      } catch (err) { console.warn('[auto]', err); release(); await sleep(1500); }
+    }
+  })();
+}
+if (AUTO) startAuto();
 
 update(false);
 </script>
