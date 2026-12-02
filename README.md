@@ -23,7 +23,8 @@ A 3D cymatics generator that runs in the browser. It builds the nodal surface of
 
 Add `?auto` to the address (or `#auto`) and the tool runs itself: a cursor opens groups, clicks templates, drags sliders, changes colours and turns the piece, with a caption for each step. It is meant for exhibitions and unattended screens.
 
-- It is rule based, with no AI model: scenes are picked by weight, and after each change it measures the mesh and corrects results that came out empty or solid.
+- It is rule based, with no AI model. Every scene plays once per round in shuffled order, with templates and colours twice. After each change it measures the mesh and corrects results that came out empty or solid.
+- Colours come from a hand-picked list of object and background pairs, used without repeats until the list runs out.
 - A visitor who clicks, scrolls or types takes over. The demo resumes after 25 seconds without input.
 - `?auto&speed=2` runs it twice as fast (0.25 to 8).
 - It never triggers a download.
